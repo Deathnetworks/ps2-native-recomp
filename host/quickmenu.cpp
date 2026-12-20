@@ -23,14 +23,15 @@
 namespace quickmenu {
 namespace {
 
-constexpr int kEntries = 15;
+constexpr int kEntries = 17;
 constexpr Command kCommands[kEntries] = {
     Command::resume,   Command::save,       Command::load,        Command::look,
-    Command::renderer, Command::scale,      Command::sharp_2d,    Command::overscan,
-    Command::widescreen, Command::fullscreen, Command::theme,     Command::trophies,
-    Command::keys,     Command::change_keys, Command::quit};
+    Command::renderer, Command::scale,      Command::sharp_2d,    Command::deinterlace,
+    Command::bilinear, Command::overscan,   Command::widescreen,  Command::fullscreen,
+    Command::theme,    Command::trophies,   Command::keys,        Command::change_keys,
+    Command::quit};
 // the program's key for the same thing, shown as a keycap badge at the right end of the entry
-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "F11", "", "", "", "", ""};
+constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
 constexpr int kVisibleRows = 10;
 
 constexpr std::uint32_t rgba(int r, int g, int b, int a) {
@@ -516,6 +517,7 @@ void draw_icon(Picture &pic, int x, int y, Command cmd, std::uint32_t color) {
 }
 
 bool of_the_picture(Command c) { return c == Command::look || c == Command::sharp_2d || c == Command::overscan; }
+bool classic_only(Command c) { return c == Command::deinterlace || c == Command::bilinear; }
 
 std::string entry_label(int i, bool quit_armed, bool usable) {
     if (!usable && kCommands[i] == Command::renderer) return "Renderer";
@@ -555,6 +557,14 @@ std::string entry_value(int i, const Values &v, bool usable) {
         if (v.sharp_locked) return std::string(name(v.sharp_now)) + " (PS2_SHARP_2D)";
         return std::string("< ") + name(v.sharp_next) + " >" + (v.sharp_next != v.sharp_now ? " *" : "");
     }
+    case Command::deinterlace: {
+        static const char *const kNames[] = {"auto", "off", "blend"};
+        return std::string("Deinterlace:  < ") + kNames[std::clamp(v.deinterlace, 0, 2)] + " >";
+    }
+    case Command::bilinear: {
+        static const char *const kNames[] = {"off", "smooth", "sharp"};
+        return std::string("Bilinear filter:  < ") + kNames[std::clamp(v.bilinear, 0, 2)] + " >";
+    }
     case Command::overscan: {
         static const char *const kCrop[] = {"off", "3%", "5%", "7%", "10%"};
         return std::string("< ") + kCrop[v.overscan >= 0 && v.overscan <= 4 ? v.overscan : 0] + " >";
@@ -587,7 +597,17 @@ int measure_ui_text(int px_size, bool bold, const std::string &text) {
     return text_width_px(text, px_size, bold);
 }
 
-bool Menu::usable(int entry) const { return kCommands[entry] == Command::renderer ? renderer_entry_ : picture_entries_ || !of_the_picture(kCommands[entry]); }
+void Menu::set_picture_entries(bool usable) {
+    picture_entries_ = usable;
+    if (page_ == Page::main && !visible(selected_)) selected_ = 0;
+}
+
+bool Menu::visible(int entry) const { return picture_entries_ || !classic_only(kCommands[entry]); }
+
+bool Menu::usable(int entry) const {
+    if (!visible(entry)) return false;
+    return kCommands[entry] == Command::renderer ? renderer_entry_ : picture_entries_ || !of_the_picture(kCommands[entry]);
+}
 
 int Menu::count() const {
     if (page_ == Page::keys) return header_rows() + table_rows() + footer_rows();
@@ -858,8 +878,8 @@ Command Menu::side(int delta) {
         return Command::none;
     }
     const Command c = kCommands[selected_];
-    return c == Command::look || c == Command::renderer || c == Command::scale || c == Command::sharp_2d ||
-                   c == Command::overscan || c == Command::widescreen || c == Command::fullscreen || c == Command::theme
+    return c == Command::look || c == Command::renderer || c == Command::scale || c == Command::sharp_2d || c == Command::deinterlace ||
+                   c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::fullscreen || c == Command::theme
                ? c
                : Command::none;
 }
@@ -900,6 +920,7 @@ bool Menu::select_at(int x, int y) {
     if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_) return false;
     int now = -1;
     for (int i = 0; i < kEntries; ++i) {
+        if (!visible(i)) continue;
         if (y >= main_row_y_[i] && y < main_row_y_[i] + entry_h_) { now = i; break; }
     }
     if (now < 0 || !usable(now)) return false;
@@ -1317,7 +1338,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     const int sep_h = 10;
     const int header_h = 54;
     const int footer_info_h = 36;
-    const int panel_h = header_h + kEntries * row_h + 2 * sep_h + 14 + footer_info_h;
+    int shown_entries = 0;
+    for (int i = 0; i < kEntries; ++i)
+        if (visible(i)) ++shown_entries;
+    const int panel_h = header_h + shown_entries * row_h + 2 * sep_h + 14 + footer_info_h;
     const int total_h = panel_h + 40;
 
     out.width = panel_w;
@@ -1338,6 +1362,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     entry_h_ = row_h;
 
     for (int i = 0; i < kEntries; ++i) {
+        if (!visible(i)) { main_row_y_[i] = -10000; continue; }
         main_row_y_[i] = out.y + y;
         const bool lit = (i == selected_);
         const bool can = usable(i);
@@ -1364,7 +1389,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             main_val_x_[i] = main_val_w_[i] = 0;
         }
         y += row_h;
-        if (i == 2 || i == 10) {
+        if (kCommands[i] == Command::load || kCommands[i] == Command::theme) {
             hline(out, pad_x + 6, y + sep_h / 2, panel_w - pad_x * 2 - 12, th.divider);
             y += sep_h;
         }

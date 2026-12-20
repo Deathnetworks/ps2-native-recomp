@@ -13,18 +13,13 @@
 namespace quickmenu {
 
 enum class Command {
-    none, resume, save, load, look, renderer, scale, sharp_2d, overscan, widescreen, fullscreen, theme, keys, quit,
-<<<<<<< HEAD
-    change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
-    key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
-    key_defaults,  // keys page: put back the default keys (asked once, like Quit)
-    trophies       // the main menu's entry that opens the read-only trophies page
-=======
+    none, resume, save, load, look, renderer, scale, sharp_2d, deinterlace, bilinear, overscan, widescreen, fullscreen, theme, keys, quit,
     change_keys,        // the main menu's entry that opens the controls/keys page
     input_mode,         // controls page: cycle InputMode (Keyboard + Mouse | Controller | K+M Passthrough)
     controller_device,  // controls page: cycle active Port 1 controller
     key_edit,           // controls page: the highlighted cell waits for input (capturing() is true)
-    key_defaults        // controls page: confirmed restore defaults from modal popup
+    key_defaults,       // controls page: confirmed restore defaults from modal popup
+    trophies            // the main menu's entry that opens the read-only trophies page
 };
 
 enum class CaptureColumn : std::uint8_t { None = 0, KeyboardMouse = 1, Controller = 2 };
@@ -34,7 +29,6 @@ struct CaptureState {
     int row = -1;                  // Action index (0..kChangeableCount-1)
     std::uint32_t deadline_ms = 0; // now_ms + 3000
     int last_shown_sec = 0;        // 3, 2, 1 (triggers redraw only on tick change)
->>>>>>> feat/menu-theming-controller
 };
 
 // What the entries show; the window fills it in before each drawing.
@@ -47,6 +41,8 @@ struct Values {
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
     int overscan = 0;           // overscan crop preset (0 off, 1 3%, 2 5%, 3 7%, 4 10%)
+    int deinterlace = 0;        // 0 auto (weave), 1 off, 2 blend (Classic renderer only; hidden with PCSX2 renderer)
+    int bilinear = 1;           // 0 off (nearest), 1 smooth (bilinear), 2 sharp (sharp bilinear) (Classic renderer only; hidden with PCSX2 renderer)
     bool widescreen = false;    // 16:9 picture (and the game's widescreen patch words, when the run has them)
     bool widescreen_built = false;  // the 16:9 picture is built into the game (its patch): the row cannot switch it
     bool fullscreen = false;
@@ -146,31 +142,14 @@ public:
     bool select_at(int x, int y);              // the mouse: highlight the entry under the pointer (window pixels); false when none is
     int click_delta(int x, int y) const;       // -1 when clicking the left half ('<') of an option row's value, else +1
     int footer_pill_hit(int x, int y) const;   // 1 = Select/Change, 2 = Back/Resume, 0 = miss
-<<<<<<< HEAD
-    bool scrollbar_hit(int x, int y);
-    bool scrollbar_drag(int y);
-    void scrollbar_release() { sb_dragging_ = false; }
-    bool scrollbar_dragging() const { return sb_dragging_; }
-    bool scroll_wheel(int delta);              // Change Keys & Trophies: clamped scroll (0..max_top, no wrap-around)
-    // --- the keys page (Change keys): the same panel, one line per button ---
-=======
     // --- the controls/keys page (Change keys): input mode, controller selector, 2-column table, 3s capture, defaults popup ---
->>>>>>> feat/menu-theming-controller
     bool on_keys_page() const { return page_ == Page::keys; }
     bool on_show_keys_page() const { return page_ == Page::show_keys; }
     void show_keys_page();
-    // the renderer that draws does not know the picture look, the 2D filter and the overscan crop (PCSX2's): they are dim and passed over
-    void set_picture_entries(bool usable) { picture_entries_ = usable; }
+    // the renderer that draws does not know the picture look, the 2D filter and the overscan crop (PCSX2's): they are dim and passed over.
+    // Deinterlace and Bilinear are Classic-renderer-only and are hidden completely when PCSX2's renderer is active.
+    void set_picture_entries(bool usable);
     void set_renderer_entry(bool usable) { renderer_entry_ = usable; }  // the program has two renderers; else the entry is dim
-<<<<<<< HEAD
-    void set_key_rows(int count) { key_rows_ = count; }  // how many lines the page has (the window knows)
-    bool capturing() const { return capturing_; }        // a line waits for the next key or mouse button
-    int key_row() const { return selected_; }            // the highlighted line (a button of the controller, in the order of keys.ini)
-    void stop_capture() { capturing_ = false; }
-    bool back();                                         // from the keys / show_keys / trophies page to the main page; false when already there
-    bool on_trophies_page() const { return page_ == Page::trophies; }
-    void set_trophy_rows(int count) { trophy_rows_ = count; }
-=======
     void set_key_rows(int count) { key_rows_ = count; }
     void set_input_mode(int mode);             // 0 KeyboardMouse, 1 Controller, 2 KmPassthrough
     bool capturing() const { return capture_.column != CaptureColumn::None; }
@@ -184,13 +163,14 @@ public:
     bool defaults_popup_open() const { return defaults_popup_; }
     void defaults_popup_cancel();
     int defaults_popup_hit(int x, int y) const;  // 0 = Yes, 1 = Cancel, -1 = outside
-    bool scrollbar_hit(int x, int y);            // jumps scroll position and starts dragging when clicking the Change Keys scrollbar
+    bool scrollbar_hit(int x, int y);            // jumps scroll position and starts dragging when clicking the scrollbar
     bool scrollbar_drag(int y);                  // updates scroll position while dragging the scrollbar
     void scrollbar_release() { sb_dragging_ = false; }
     bool scrollbar_dragging() const { return sb_dragging_; }
-    bool scroll_wheel(int delta);                // clamps top_ (0..max_top) on Page::keys without wrap-around
-    bool back();                               // from the keys / show_keys page to the main page (or closes defaults popup); false when already on main
->>>>>>> feat/menu-theming-controller
+    bool scroll_wheel(int delta);                // clamps top_ (0..max_top) on Page::keys and Page::trophies without wrap-around
+    bool back();                               // from the keys / show_keys / trophies page to the main page (or closes defaults popup); false when already on main
+    bool on_trophies_page() const { return page_ == Page::trophies; }
+    void set_trophy_rows(int count) { trophy_rows_ = count; }
     void draw(int window_width, int window_height, const Values &values, Picture &out);
     // A small panel with one line of text at the top of the window (for a few seconds after the menu is closed: "Saved", "Loaded")
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out, int theme = 0);
@@ -200,6 +180,7 @@ private:
     int selected_ = 0;
     bool picture_entries_ = true, renderer_entry_ = false;
     bool usable(int entry) const;
+    bool visible(int entry) const;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
     enum class Page { main, keys, show_keys, trophies } page_ = Page::main;
     int main_selected_ = 0;    // the main page's highlight while a sub-page is shown

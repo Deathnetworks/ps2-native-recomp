@@ -65,6 +65,8 @@ struct Config {
     int widescreen = -1;       // the quick menu's widescreen switch: 1 on (16:9), 0 off (4:3), -1 when the file has no 'widescreen' line
     int menu_theme = 0;        // 0 = Dark (default) .. 10 = Steam
     int achievements_save_mode = 0;  // 0 = merge, 1 = strict_save
+    int deinterlace = 0;       // 0 = auto (weave), 1 = off (raw field), 2 = blend (vertical 3-tap scanline blend)
+    int bilinear = 1;          // 0 = off (nearest), 1 = smooth (bilinear), 2 = sharp (sharp bilinear)
 };
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -91,6 +93,13 @@ constexpr int kMenuThemeCount = 11;
 const char *menu_theme_word(int theme);
 const char *menu_theme_name(int theme);
 std::string with_menu_theme(const std::string &file_text, int theme);
+
+// the same for the 'deinterlace' line (auto / off / blend)
+const char *deinterlace_word(int mode);
+std::string with_deinterlace(const std::string &file_text, int mode);
+// the same for the 'bilinear' line (off / smooth / sharp)
+const char *bilinear_word(int mode);
+std::string with_bilinear(const std::string &file_text, int mode);
 
 const char *input_mode_word(InputMode mode);  // "keyboard_mouse", "controller", "km_passthrough"
 const char *input_mode_name(InputMode mode);  // "Keyboard + Mouse", "Controller", "K+M Passthrough"
