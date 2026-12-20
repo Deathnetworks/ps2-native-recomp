@@ -23,15 +23,15 @@
 namespace quickmenu {
 namespace {
 
-constexpr int kEntries = 17;
+constexpr int kEntries = 18;
 constexpr Command kCommands[kEntries] = {
     Command::resume,   Command::save,       Command::load,        Command::look,
-    Command::renderer, Command::scale,      Command::sharp_2d,    Command::deinterlace,
-    Command::bilinear, Command::overscan,   Command::widescreen,  Command::fullscreen,
-    Command::theme,    Command::trophies,   Command::keys,        Command::change_keys,
-    Command::quit};
+    Command::renderer, Command::scale,      Command::tex_pack,    Command::sharp_2d,
+    Command::deinterlace, Command::bilinear, Command::overscan,   Command::widescreen,
+    Command::fullscreen, Command::theme,    Command::trophies,    Command::keys,
+    Command::change_keys, Command::quit};
 // the program's key for the same thing, shown as a keycap badge at the right end of the entry
-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
+constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
 constexpr int kVisibleRows = 10;
 
 constexpr std::uint32_t rgba(int r, int g, int b, int a) {
@@ -551,6 +551,9 @@ std::string entry_value(int i, const Values &v, bool usable) {
         const int n = std::max(v.scale_next, 1);
         return "< " + std::to_string(n) + "x" + (n <= 4 ? kSize[n - 1] : "") + " >";
     }
+    case Command::tex_pack:
+        if (!v.tex_pack_loaded) return "Texture pack: none in use";
+        return std::string("Texture pack:  < ") + (v.tex_pack_on ? "on" : "off") + " >  this run";
     case Command::sharp_2d: {
         static const char *const kNames[] = {"soft", "sharp", "sharpest"};
         const auto name = [](int n) { return kNames[n >= 0 && n <= 2 ? n : 1]; };
@@ -879,7 +882,8 @@ Command Menu::side(int delta) {
     }
     const Command c = kCommands[selected_];
     return c == Command::look || c == Command::renderer || c == Command::scale || c == Command::sharp_2d || c == Command::deinterlace ||
-                   c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::fullscreen || c == Command::theme
+                   c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::fullscreen || c == Command::theme ||
+                   (c == Command::tex_pack && tex_pack_usable_)
                ? c
                : Command::none;
 }

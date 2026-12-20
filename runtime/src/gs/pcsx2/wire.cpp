@@ -4,6 +4,7 @@
 #include "gs/gs.hpp"
 #include "gs/pcsx2/game_list.hpp"
 #include "gs/pcsx2/pcsx2_gs.hpp"
+#include "ps2/video.hpp"
 
 #include "Config.h"
 #include "GS/GS.h"
@@ -18,8 +19,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 // The depth round trip's copy of a depth target, the size of the target's texture, so that it is read at the same samples.
 struct TripCopy
@@ -431,6 +434,24 @@ bool open(const BackendOptions& options)
 	EmuConfig.GS.AspectRatio = options.widescreen ? AspectRatioType::R16_9 : AspectRatioType::R4_3;
 	EmuConfig.CurrentAspectRatio = EmuConfig.GS.AspectRatio; // the one the present reads
 	EmuConfig.GS.FXAA = false;
+	if (const char* pack = std::getenv("PS2_TEX_PACK"); pack && *pack)
+	{
+		// PCSX2's GSTextureReplacements appends <serial>/replacements to EmuFolders::Textures.
+		auto lower = [](std::string s) {
+			std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			return s;
+		};
+		std::filesystem::path root(pack);
+		if (lower(root.filename().string()) == "replacements")
+			root = root.parent_path();
+		const std::string serial = lower(VMManager::GetDiscSerial());
+		if (!serial.empty() && lower(root.filename().string()) == serial)
+			root = root.parent_path();
+		EmuFolders::Textures = root.string();
+		EmuConfig.GS.LoadTextureReplacements = true;
+		ps2::set_tex_pack_loaded(true);
+		std::fprintf(stderr, "[gs] texture pack: %s (EmuFolders::Textures=%s)\n", pack, EmuFolders::Textures.c_str());
+	}
 	// the fixes for this game: PCSX2's list (PS2_GS_LIST=0 leaves it out), then what the player sets
 	const char* list = std::getenv("PS2_GS_LIST");
 	g_fixes = {VMManager::GetDiscSerial(), !list || std::strcmp(list, "0") != 0, options.blending, options.fixes};
@@ -564,7 +585,25 @@ bool attach(int kind, void* display, std::uint64_t window, void* surface, std::u
 
 void resize_window(std::uint32_t width, std::uint32_t height) { GSResizeDisplayWindow(width, height, 1.0f); }
 
-void present_again() { GSPresentCurrentFrame(); }
+void present_again()
+{
+	if (ps2::tex_pack_loaded())
+	{
+		const bool want = ps2::tex_pack_on();
+		if (want != g_plain.LoadTextureReplacements)
+		{
+			g_plain.LoadTextureReplacements = want;
+			Pcsx2Config::GSOptions next = g_plain;
+			set_fixes(next);
+			next.Renderer = GSConfig.Renderer;
+			next.DisableShaderCache = GSConfig.DisableShaderCache;
+			next.TexturePreloading = std::min(next.TexturePreloading, GSConfig.TexturePreloading);
+			EmuConfig.GS = next;
+			GSUpdateConfig(next);
+		}
+	}
+	GSPresentCurrentFrame();
+}
 
 constexpr std::uint32_t kMaxScale = 8;
 

@@ -134,7 +134,7 @@ function Read-Game([string]$name) {
 # game was built with: the patch file and the ticked sections (the choice is offered again at the next build), the list of
 # data patches that ps2run writes into memory while the game runs, and whether the game is played in 16:9.
 function New-GameRecord([string]$name) {
-    @{ name = $name; source = ''; built = ''; took = ''; elf = ''; iso = ''; pnach = ''; sections = @(); patches = ''; widescreen = ''; trophy_lua = ''; trophy_trp = ''; trophy_meta = ''; trophy_ra = '' }
+    @{ name = $name; source = ''; built = ''; took = ''; elf = ''; iso = ''; pnach = ''; sections = @(); patches = ''; widescreen = ''; trophy_lua = ''; trophy_trp = ''; trophy_meta = ''; trophy_ra = ''; tex_pack = '' }
 }
 
 function Write-Game($game) {
@@ -182,6 +182,485 @@ function Resolve-AppPath([string]$path) {
 function Get-RootRelative([string]$file) {
     if ($file.StartsWith($Root + '\', [StringComparison]::OrdinalIgnoreCase)) { return $file.Substring($Root.Length + 1) }
     $file
+}
+
+function Get-RegionTokenSize([string]$token) {
+    try {
+        if (-not $token -or $token.Length -lt 2 -or $token[0] -cne 'r') { return '' }
+        $body = $token.Substring(1)
+        $sep = $body.IndexOf('x', [StringComparison]::Ordinal)
+        if ($sep -ge 0) {
+            $wStr = $body.Substring(0, $sep)
+            $hStr = $body.Substring($sep + 1)
+            if ($wStr -notmatch '^[0-9]{1,5}$' -or $hStr -notmatch '^[0-9]{1,5}$') { return '' }
+            $rw = [int]::Parse($wStr, [Globalization.CultureInfo]::InvariantCulture)
+            $rh = [int]::Parse($hStr, [Globalization.CultureInfo]::InvariantCulture)
+            if (($rw -gt 0 -or $rh -gt 0) -and $rw -le 8192 -and $rh -le 8192) { return "$rw,$rh" }
+            return ''
+        }
+        if ($body -notmatch '^[0-9a-fA-F]{1,16}$') { return '' }
+        $hex16 = $body.PadLeft(16, '0')
+        $maxy = [int][Convert]::ToUInt16($hex16.Substring(0, 4), 16); if ($maxy -ge 32768) { $maxy -= 65536 }
+        $miny = [int][Convert]::ToUInt16($hex16.Substring(4, 4), 16); if ($miny -ge 32768) { $miny -= 65536 }
+        $maxx = [int][Convert]::ToUInt16($hex16.Substring(8, 4), 16); if ($maxx -ge 32768) { $maxx -= 65536 }
+        $minx = [int][Convert]::ToUInt16($hex16.Substring(12, 4), 16); if ($minx -ge 32768) { $minx -= 65536 }
+        if ($maxx -lt $minx -or $maxy -lt $miny) { return '' }
+        $rw = $maxx - $minx
+        $rh = $maxy - $miny
+        if (($rw -gt 0 -or $rh -gt 0) -and $rw -le 8192 -and $rh -le 8192) { return "$rw,$rh" }
+        ''
+    } catch {
+        ''
+    }
+}
+
+function Test-RegionToken([string]$token) {
+    [bool](Get-RegionTokenSize $token)
+}
+
+function Get-TexturePackFileKey([string]$file) {
+    try {
+        if (-not $file) { return '' }
+        $dot = $file.LastIndexOf('.')
+        if ($dot -le 0) { return '' }
+        $ext = $file.Substring($dot).ToLowerInvariant()
+        if ($ext -ne '.dds' -and $ext -ne '.png') { return '' }
+        $parts = $file.Substring(0, $dot).Split('-')
+        if ($parts.Length -lt 2 -or $parts.Length -gt 4) { return '' }
+        foreach ($p in $parts) { if (-not $p) { return '' } }
+        if ($parts[0] -notmatch '^[0-9a-fA-F]{1,16}$') { return '' }
+        if ($parts[$parts.Length - 1] -notmatch '^[0-9a-fA-F]{8}$') { return '' }
+        $texKey = [Convert]::ToUInt64($parts[0], 16).ToString('x')
+        $bitsVal = [Convert]::ToUInt32($parts[$parts.Length - 1], 16)
+        if (($bitsVal -band [uint32]0x4000) -ne 0) { $bitsVal -= [uint32]0x4000 }
+        $bitsKey = '{0:x8}' -f $bitsVal
+        $clutKey = '0'
+        $regKey = '0,0'
+        if ($parts.Length -eq 3) {
+            if ($parts[1][0] -ceq 'r') {
+                $regKey = Get-RegionTokenSize $parts[1]
+                if (-not $regKey) { return '' }
+            } else {
+                if ($parts[1] -notmatch '^[0-9a-fA-F]{1,16}$') { return '' }
+                $clutKey = [Convert]::ToUInt64($parts[1], 16).ToString('x')
+            }
+        } elseif ($parts.Length -eq 4) {
+            if ($parts[1] -notmatch '^[0-9a-fA-F]{1,16}$') { return '' }
+            $clutKey = [Convert]::ToUInt64($parts[1], 16).ToString('x')
+            $regKey = Get-RegionTokenSize $parts[2]
+            if (-not $regKey) { return '' }
+        }
+        "$texKey|$clutKey|$bitsKey|$regKey"
+    } catch {
+        ''
+    }
+}
+
+function Test-TexturePackFileName([string]$file) {
+    [bool](Get-TexturePackFileKey $file)
+}
+
+function Get-SwitchFilePath([string]$name) {
+    $plain = Get-GameFile $name 'switches.txt'
+    if (Test-Path -LiteralPath $plain -PathType Leaf) { return $plain }
+    $doubled = Get-GameFile $name 'switches.txt.txt'
+    if (Test-Path -LiteralPath $doubled -PathType Leaf) { return $doubled }
+    $plain
+}
+
+function Resolve-SwitchLine([string]$raw) {
+    $line = $raw.Trim()
+    if (-not $line -or $line.StartsWith('#')) { return '' }
+    if ($line -imatch '^set\s+(.*)$') { $line = $Matches[1].Trim() }
+    if ($line.Length -ge 2 -and $line.StartsWith('"') -and $line.EndsWith('"')) { $line = $line.Substring(1, $line.Length - 2).Trim() }
+    $line
+}
+
+# Why the last read or write of a game's switches.txt failed: the dialogs show it, the log keeps it too.
+$script:LastTexturePackError = ''
+
+function Get-TexturePackErrorText {
+    $why = Get-Variable -Name LastTexturePackError -ValueOnly -ErrorAction SilentlyContinue
+    if ($why) { return $why }
+    'no further detail'
+}
+
+function Read-TexturePackSwitchState([string]$name) {
+    $file = Get-SwitchFilePath $name
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return @{ State = 'absent'; Value = '' } }
+    $state = 'absent'
+    $found = ''
+    $maxBytes = 65536
+    try {
+        $fs = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $buf = New-Object byte[] $maxBytes
+            $total = 0
+            while ($total -lt $maxBytes) {
+                $n = $fs.Read($buf, $total, $maxBytes - $total)
+                if ($n -le 0) { break }
+                $total += $n
+            }
+            $ms = New-Object IO.MemoryStream($buf, 0, $total)
+            try {
+                $sr = New-Object IO.StreamReader($ms, [Text.Encoding]::UTF8, $true)
+                try {
+                    while ($null -ne ($raw = $sr.ReadLine())) {
+                        $inner = Resolve-SwitchLine $raw
+                        if (-not $inner) { continue }
+                        $eq = $inner.IndexOf('=')
+                        if ($eq -lt 0) { continue }
+                        $key = $inner.Substring(0, $eq).Trim()
+                        if ($key -cne 'PS2_TEX_PACK') { continue }
+                        $val = $inner.Substring($eq + 1).Trim()
+                        if ($val.Length -ge 2 -and $val.StartsWith('"') -and $val.EndsWith('"')) { $val = $val.Substring(1, $val.Length - 2).Trim() }
+                        if (-not $val) { continue }
+                        if ($val -eq '0') { $state = 'disabled'; $found = '' } else { $state = 'path'; $found = $val }
+                    }
+                } finally {
+                    $sr.Dispose()
+                }
+            } finally {
+                $ms.Dispose()
+            }
+        } finally {
+            $fs.Dispose()
+        }
+    } catch {
+        $script:LastTexturePackError = $_.Exception.Message
+        if (Get-Command Write-AppLog -ErrorAction SilentlyContinue) { Write-AppLog "switches.txt read failed for '$name': $($_.Exception.Message)" }
+        return @{ State = 'error'; Value = ''; Error = $_.Exception.Message }
+    }
+    @{ State = $state; Value = $found }
+}
+
+function Read-TexturePackSwitch([string]$name) {
+    $st = Read-TexturePackSwitchState $name
+    if ($st.State -eq 'path') { return $st.Value }
+    ''
+}
+
+function Get-GameRelativePackPath([string]$name, [string]$folder) {
+    if (-not $folder) { return '' }
+    $full = (Resolve-AppPath $folder).TrimEnd('\', '/')
+    if ($full -match '^[A-Za-z]:$') { $full += '\' }
+    $gamePrefix = (Join-Path $GamesDir $name).TrimEnd('\', '/') + '\'
+    if ($full.StartsWith($gamePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        return $full.Substring($gamePrefix.Length)
+    }
+    $rootPrefix = $Root.TrimEnd('\', '/') + '\'
+    if ($full.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        return '..\..\' + $full.Substring($rootPrefix.Length)
+    }
+    $full
+}
+
+# Updates only PS2_TEX_PACK in switches.txt. Reads with BOM detection (any UTF-16LE file is rewritten as UTF-8
+# without BOM with all comments and other switches preserved, which host/switch_file.cpp reads identically).
+function Sync-TexturePackSwitch([string]$name, [string]$folder) {
+    $script:LastTexturePackError = ''
+    $file = Get-SwitchFilePath $name
+    $kept = New-Object 'Collections.Generic.List[string]'
+    $existed = Test-Path -LiteralPath $file -PathType Leaf
+    if ($existed) {
+        try {
+            $fs = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+                $sr = New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8, $true)
+                try {
+                    while ($null -ne ($raw = $sr.ReadLine())) {
+                        $inner = Resolve-SwitchLine $raw
+                        if ($inner -and $inner -cmatch '^PS2_TEX_PACK\s*=') { continue }
+                        $kept.Add($raw)
+                    }
+                } finally {
+                    $sr.Dispose()
+                }
+            } finally {
+                $fs.Dispose()
+            }
+        } catch {
+            $script:LastTexturePackError = $_.Exception.Message
+            if (Get-Command Write-AppLog -ErrorAction SilentlyContinue) { Write-AppLog "switches.txt read failed for '$name': $($_.Exception.Message)" }
+            return $false
+        }
+    }
+    if ($folder) {
+        $stored = Get-GameRelativePackPath $name $folder
+        $formatted = if ($stored -match '^\s|\s$') { '"' + $stored + '"' } else { $stored }
+        $kept.Add("PS2_TEX_PACK=$formatted")
+    }
+    $hasContent = @($kept | Where-Object { $_.Trim() -ne '' }).Count -gt 0
+    if ($hasContent) {
+        $tmp = "$file.tmp.$([Guid]::NewGuid().ToString('N'))"
+        try {
+            New-Item -ItemType Directory -Force -Path (Join-Path $GamesDir $name) | Out-Null
+    if ($b.Trophies -and $b.Trophies.Ra -and (Test-Path -LiteralPath $b.Trophies.Ra)) {
+        $raSrcDir = Split-Path -Parent $b.Trophies.Ra
+        $raDstDir = Join-Path (Join-Path $GamesDir $name) 'trophy-assets'
+        if ([IO.Path]::GetFullPath($raSrcDir).TrimEnd('\') -ine [IO.Path]::GetFullPath($raDstDir).TrimEnd('\')) {
+            New-Item -ItemType Directory -Force -Path $raDstDir | Out-Null
+            Get-ChildItem -LiteralPath $raSrcDir | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $raDstDir -Recurse -Force }
+            $b.Trophies.Ra = Join-Path $raDstDir 'ra_set.json'
+        }
+    }
+            $text = ($kept -join "`r`n") + "`r`n"
+            [IO.File]::WriteAllText($tmp, $text, (New-Object Text.UTF8Encoding($false)))
+            if ([IO.File]::Exists($file)) { [IO.File]::Replace($tmp, $file, $null) }
+            else { [IO.File]::Move($tmp, $file) }
+            return $true
+        } catch {
+            if (Test-Path -LiteralPath $tmp -PathType Leaf) { try { [IO.File]::Delete($tmp) } catch { } }
+            $script:LastTexturePackError = $_.Exception.Message
+            if (Get-Command Write-AppLog -ErrorAction SilentlyContinue) { Write-AppLog "switches.txt write failed for '$name': $($_.Exception.Message)" }
+            return $false
+        }
+    } elseif ($existed -and -not $folder) {
+        try {
+            Remove-Item -LiteralPath $file -Force -ErrorAction Stop
+            return $true
+        } catch {
+            $script:LastTexturePackError = $_.Exception.Message
+            if (Get-Command Write-AppLog -ErrorAction SilentlyContinue) { Write-AppLog "switches.txt remove failed for '$name': $($_.Exception.Message)" }
+            return $false
+        }
+    }
+    $true
+}
+
+function Resolve-GameTexturePackPath([string]$name, [string]$raw) {
+    if (-not $raw) { return '' }
+    if ([IO.Path]::IsPathRooted($raw)) { return $raw }
+    $joined = Join-Path (Join-Path $GamesDir $name) $raw
+    try { return [IO.Path]::GetFullPath($joined) } catch { return $joined }
+}
+
+function Get-GameTexturePack([string]$name) {
+    $st = Read-TexturePackSwitchState $name
+    # switches.txt is what the game reads; when it cannot be read the last saved pack (app.json) stays on screen and the launch asks
+    # before it starts without it (Resolve-LaunchTexturePack)
+    if ($st.State -eq 'disabled') { return '' }
+    if ($st.State -eq 'path') { return Resolve-GameTexturePackPath $name $st.Value }
+    $game = Read-Game $name
+    if ($game -and $game.tex_pack) { return Resolve-AppPath $game.tex_pack }
+    ''
+}
+
+function Set-GameTexturePack([string]$name, [string]$folder) {
+    $game = Read-Game $name
+    $prev = if ($game) { $game.tex_pack } else { '' }
+    if ($game) {
+        $game.tex_pack = if ($folder) { Get-RootRelative $folder } else { '' }
+        Write-Game $game
+    }
+    if (-not (Sync-TexturePackSwitch $name $folder)) {
+        # both stores stay on the old pack: app.json is restored, and the caller shows the failure
+        if ($game) { $game.tex_pack = $prev; Write-Game $game }
+        return $false
+    }
+    $true
+}
+
+function Test-HasTextureFiles([string]$folder, [int]$MaxVisited = 262144) {
+    if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return $false }
+    $stack = New-Object 'Collections.Generic.Stack[string]'
+    $stack.Push($folder)
+    $visited = 0
+    while ($stack.Count -gt 0) {
+        $cur = $stack.Pop()
+        $di = New-Object IO.DirectoryInfo($cur)
+        if (($di.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+        try {
+            foreach ($f in $di.EnumerateFiles()) {
+                if (++$visited -gt $MaxVisited) { return $false }
+                if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+                if (Test-TexturePackFileName $f.Name) { return $true }
+            }
+            foreach ($sub in $di.EnumerateDirectories()) {
+                if (++$visited -gt $MaxVisited) { return $false }
+                if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { $stack.Push($sub.FullName) }
+            }
+        } catch { }
+    }
+    $false
+}
+
+function Scan-TexturePack([string]$folder, [int]$MaxFiles = 65536, [int]$MaxVisited = 262144, [int]$MaxPathBytes = 16777216, [long]$MaxFileBytes = 67108864) {
+    if (-not $folder -or -not (Test-Path -LiteralPath $folder -PathType Container)) {
+        return @{ Ok = $false; Path = $folder; AutoSub = $false; MultiGame = $false; Count = 0; Duplicates = 0; Skipped = 0; Oversized = 0; Archives = 0; Truncated = $false; Error = 'That folder does not exist.' }
+    }
+    $clean = $folder.TrimEnd('\', '/')
+    if ($clean -match '^[A-Za-z]:$') { $clean += '\' }
+    $autoSub = $false
+    if ((Split-Path -Leaf $clean) -ine 'replacements') {
+        $subRep = Join-Path $clean 'replacements'
+        if (Test-HasTextureFiles $subRep $MaxVisited) {
+            $clean = $subRep
+            $autoSub = $true
+        }
+    }
+    $stack = New-Object 'Collections.Generic.Stack[object]'
+    $stack.Push(@{ Path = $clean; InRep = ((Split-Path -Leaf $clean) -ieq 'replacements') })
+    $visited = 0
+    $seenPaths = New-Object 'Collections.Generic.Dictionary[string, string]' ([StringComparer]::Ordinal)
+    $seenSizes = New-Object 'Collections.Generic.Dictionary[string, long]' ([StringComparer]::Ordinal)
+    [long]$pathBytes = 0
+    $duplicates = 0
+    $otherImg = 0
+    $oversized = 0
+    $symlinks = 0
+    $archives = 0
+    $repDirs = 0
+    $tooManyFiles = $false
+    $tooManyEntries = $false
+    $tooManyPathBytes = $false
+    $scanError = ''
+    while ($stack.Count -gt 0) {
+        $item = $stack.Pop()
+        $cur = $item.Path
+        $curInRep = $item.InRep
+        $di = New-Object IO.DirectoryInfo($cur)
+        try {
+            foreach ($f in $di.EnumerateFiles()) {
+                if (++$visited -gt $MaxVisited) { $tooManyEntries = $true; break }
+                if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $symlinks++; continue }
+                $ext = $f.Extension.ToLowerInvariant()
+                if ($ext -eq '.dds' -or $ext -eq '.png') {
+                    $key = Get-TexturePackFileKey $f.Name
+                    if ($key) {
+                        $fullPath = $f.FullName
+                        $newBytes = [Text.Encoding]::UTF8.GetByteCount($fullPath)
+                        if ($seenPaths.ContainsKey($key)) {
+                            $duplicates++
+                            $prevPath = $seenPaths[$key]
+                            $prevExt = [IO.Path]::GetExtension($prevPath).ToLowerInvariant()
+                            $replace = ($prevExt -eq '.png' -and $ext -eq '.dds') -or
+                                       ($prevExt -eq $ext -and [string]::CompareOrdinal($fullPath, $prevPath) -lt 0)
+                            if ($replace) {
+                                $nextBytes = $pathBytes - [Text.Encoding]::UTF8.GetByteCount($prevPath) + $newBytes
+                                if ($nextBytes -gt $MaxPathBytes) { $tooManyPathBytes = $true; break }
+                                $seenPaths[$key] = $fullPath
+                                $seenSizes[$key] = $f.Length
+                                $pathBytes = $nextBytes
+                            }
+                        } else {
+                            if ($seenPaths.Count -ge $MaxFiles) { $tooManyFiles = $true; break }
+                            if (($pathBytes + $newBytes) -gt $MaxPathBytes) { $tooManyPathBytes = $true; break }
+                            $seenPaths[$key] = $fullPath
+                            $seenSizes[$key] = $f.Length
+                            $pathBytes += $newBytes
+                        }
+                    } else {
+                        $otherImg++
+                    }
+                } elseif ($ext -eq '.zip' -or $ext -eq '.7z' -or $ext -eq '.rar') {
+                    $archives++
+                }
+            }
+            if ($tooManyEntries -or $tooManyFiles -or $tooManyPathBytes) { break }
+            foreach ($sub in $di.EnumerateDirectories()) {
+                if (++$visited -gt $MaxVisited) { $tooManyEntries = $true; break }
+                if (($sub.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { $symlinks++; continue }
+                $childInRep = $curInRep
+                if (-not $curInRep -and $sub.Name -ieq 'replacements' -and (Test-HasTextureFiles $sub.FullName $MaxVisited)) {
+                    $repDirs++
+                    $childInRep = $true
+                    if ($repDirs -gt 1) { break }
+                }
+                $stack.Push(@{ Path = $sub.FullName; InRep = $childInRep })
+            }
+            if ($tooManyEntries -or $tooManyFiles -or $tooManyPathBytes -or $repDirs -gt 1 -or $scanError) { break }
+        } catch [UnauthorizedAccessException] {
+            if ($cur -ieq $clean) { $scanError = $_.Exception.Message; break }
+            $symlinks++
+        } catch {
+            $scanError = $_.Exception.Message
+            break
+        }
+    }
+    # Apply the per-file size cap to each duplicate winner, matching runtime (pcsx2tex.cpp resolves duplicates at load; gpu.cpp skips winners over 64 MiB at decode).
+    foreach ($sz in $seenSizes.Values) {
+        if ($sz -gt $MaxFileBytes) { $oversized++ }
+    }
+    [long]$usableBytes = 0
+    foreach ($sz in $seenSizes.Values) {
+        if ($sz -le $MaxFileBytes) { $usableBytes += $sz }
+    }
+    $valid = $seenPaths.Count - $oversized
+    $multiGame = ($repDirs -gt 1)
+    $truncated = $tooManyEntries -or $tooManyFiles -or $tooManyPathBytes
+    $err = ''
+    if ($scanError) {
+        $err = "Could not finish reading this folder ($scanError). Check that the folder is readable and try again."
+    } elseif ($multiGame) {
+        $err = "Found multiple replacements subfolders here. Choose one game's replacements folder (for example SCUS-97142\replacements)."
+    } elseif ($tooManyEntries) {
+        $err = "This folder has more than $MaxVisited entries. The runtime ignores packs above $MaxVisited entries; choose a single game's replacements folder."
+    } elseif ($tooManyFiles) {
+        $err = "Found more than $MaxFiles replacement textures. The runtime ignores packs above $MaxFiles replacements; choose a single game's replacements folder."
+    } elseif ($tooManyPathBytes) {
+        $err = "Pack path storage exceeds $MaxPathBytes bytes. The runtime ignores packs above $MaxPathBytes path bytes; move the pack to a shorter path or choose a single game's replacements folder."
+    } elseif ($valid -eq 0) {
+        if ($oversized -gt 0) {
+            $limitText = Format-Size $MaxFileBytes
+            $err = "Found $oversized texture pack file(s), but each exceeds the runtime $limitText per-file limit."
+        } elseif ($otherImg -gt 0) {
+            $err = "Found $otherImg image file(s), but none use PCSX2 texture pack names (<hash>-<bits>.dds or .png)."
+        } elseif ($archives -gt 0) {
+            $err = 'Found an archive file here, but no unpacked .dds or .png textures. Extract the pack first, then choose its replacements folder.'
+        } else {
+            $err = 'No .dds or .png texture pack files were found in this folder.'
+        }
+    }
+    @{ Ok = ($valid -gt 0 -and -not $truncated -and -not $multiGame -and -not $scanError); Path = $clean; AutoSub = $autoSub; MultiGame = $multiGame; Count = $valid; Duplicates = $duplicates; Skipped = ($otherImg + $symlinks + $oversized); Oversized = $oversized; Archives = $archives; Truncated = $truncated; Bytes = $usableBytes; Error = $err }
+}
+
+function Resolve-LaunchTexturePack([string]$name, [int]$MaxFiles = 65536, [int]$MaxVisited = 262144, [int]$MaxPathBytes = 16777216, [long]$MaxFileBytes = 67108864) {
+    $swState = Read-TexturePackSwitchState $name
+    if ($swState.State -eq 'error') {
+        $why = if ($swState.Error) { $swState.Error } else { Get-TexturePackErrorText }
+        $savedPack = ''
+        $packState = 'known'
+        try {
+            $g = Read-Game $name -Strict
+            if ($null -eq $g) { $packState = 'unknown' }
+            elseif ($g.tex_pack) { $savedPack = $g.tex_pack }
+        }
+        catch {
+            $packState = 'unknown'
+            if (Get-Command Write-AppLog -ErrorAction SilentlyContinue) { Write-AppLog "app.json for '$name' cannot be read: $($_.Exception.Message)" }
+        }
+        if ($packState -eq 'unknown') {
+            # the saved pack is unknown: the launcher cannot say there is none, so it stops here
+            return @{ Status = 'error'; Path = ''; Error = "Cannot read switches.txt for '$name':`n$why`n`nThe saved HD texture pack cannot be read either, so the launcher does not know whether one is set."; NeedSync = $false }
+        }
+        if (-not $savedPack) {
+            # no pack was ever saved: there is none to lose, the game runs as it is
+            return @{ Status = 'none'; Path = ''; Error = ''; NeedSync = $false }
+        }
+        return @{ Status = 'error'; Path = ''; Error = "Cannot read switches.txt for '$name':`n$why`n`nThe saved HD texture pack ($savedPack) cannot be used for this launch."; NeedSync = $false }
+    }
+    $game = Read-Game $name
+    $packDir = Get-GameTexturePack $name
+    if (-not $packDir) {
+        return @{ Status = 'none'; Path = ''; Error = ''; NeedSync = $false }
+    }
+    if (-not (Test-Path -LiteralPath $packDir -PathType Container)) {
+        return @{ Status = 'missing'; Path = $packDir; Error = "The HD texture pack folder for '$name' was moved or deleted:`n$packDir"; NeedSync = $false }
+    }
+    $scan = Scan-TexturePack $packDir -MaxFiles $MaxFiles -MaxVisited $MaxVisited -MaxPathBytes $MaxPathBytes -MaxFileBytes $MaxFileBytes
+    if (-not $scan.Ok) {
+        return @{ Status = 'invalid'; Path = $packDir; Error = "The HD texture pack folder for '$name' is no longer usable:`n$packDir`n$($scan.Error)"; NeedSync = $false }
+    }
+    $needSync = ($swState.State -eq 'absent' -and $null -ne $game -and [bool]$game.tex_pack)
+    @{ Status = 'ok'; Path = $scan.Path; Error = ''; NeedSync = $needSync }
+}
+
+function Get-TexPackSummary([string]$folder) {
+    if (-not $folder) { return 'No pack chosen. You can also add or change one after building (no rebuild needed).' }
+    $leaf = Split-Path -Leaf ($folder.TrimEnd('\', '/'))
+    if (-not $leaf) { $leaf = $folder }
+    "Chosen folder: $leaf (saved into switches.txt when built)."
 }
 
 function Format-Size([double]$bytes) {
@@ -403,6 +882,19 @@ function Test-AppPython {
     $python = $tools | Where-Object { $_.Name -eq 'python' } | Select-Object -First 1
     [bool](Is-Installed $python)
 }
+
+function Get-PinnedWgpuVersion {
+    $fetch = Join-Path $Root 'scripts\fetch_wgpu.sh'
+    if (Test-Path -LiteralPath $fetch -PathType Leaf) {
+        try {
+            foreach ($raw in [IO.File]::ReadAllLines($fetch, [Text.Encoding]::UTF8)) {
+                if ($raw.Trim() -match '^pinned=([^\s#]+)') { return $Matches[1] }
+            }
+        } catch { }
+    }
+    ''
+}
+
 
 function Test-SetupNeeded {
     foreach ($file in 'build\tools\eerecomp.exe', 'build\tools\vurecomp.exe', 'third_party\wgpu-native\lib\libwgpu_native.a', 'third_party\sdl2\lib\libSDL2.dll.a') {
@@ -893,7 +1385,8 @@ if (-not $created) {
 
 $State = @{ Build = $null; Image = ''; Name = ''; Game = $null; Playing = $null; PlayStarted = [datetime]::MinValue; Seq = 0; Patch = $null; Newest = ''; UpdateJob = $null; Batch = $null; Restarting = $false; AutoUpdate = $false; CheckStarted = [datetime]::MinValue; PackOut = ''
            Report = $null; ReportSystem = $null; ReportFrom = ''; ReportFilling = $false; ReportJob = $null; ReportSent = @{}; TrophyLua = ''; TrophyTrp = ''; TrophyRa = ''; CustomizeGame = ''; TrophiesFrom = 'choose'
-           RaToken = ''; RaMatchId = ''; RaMatchTitle = ''; RaMatchCount = 0; RaMatchPoints = 0; RaSetTitle = ''; RaSetCount = 0 }
+           RaToken = ''; RaMatchId = ''; RaMatchTitle = ''; RaMatchCount = 0; RaMatchPoints = 0; RaSetTitle = ''; RaSetCount = 0
+           TexPack = ''; TexPackTouched = $false; TexPackGame = ''; TexPackFrom = ''; TexPackScan = $null; TexPackCandidateScan = $null; TexPackCurrentValid = $true }
 
 # PCSX2 patches of the chosen game (optional). Status: idle (not asked yet), working, found, none (the collection has no file for
 # this game) or error. Chosen holds the ticked section names; Items the tick boxes (Key = section name, S = what pnach.py says).
@@ -1116,7 +1609,7 @@ $form.Font = New-Font 11
 try { $form.Icon = New-AppIcon } catch { Write-AppLog $_.Exception.ToString() }
 
 $P = @{}   # the screens
-foreach ($screen in 'welcome', 'choose', 'customize', 'patches', 'trophies_source', 'trophies', 'ra_login', 'build', 'done', 'update', 'pack', 'report') {
+foreach ($screen in 'welcome', 'choose', 'customize', 'texpack', 'patches', 'trophies_source', 'trophies', 'ra_login', 'build', 'done', 'update', 'pack', 'report') {
     $panel = New-Object Ps2Ui.Page
     $panel.Name = "screen-$screen"
     $panel.Dock = 'Fill'
@@ -1278,17 +1771,26 @@ $U.name.Add_Enter({ $U.nameField.Hot = $true; $U.nameField.Invalidate() })
 $U.name.Add_Leave({ $U.nameField.Hot = $false; $U.nameField.Invalidate() })
 $U.nameHint = Add-Label $card 'nameHint' "Letters, numbers, - and _ only. It names the game's folder and its memory card." 336 176 368 38 (New-Font 10) $C.Muted
 $U.nameError = Add-Label $card 'nameError' '' 16 214 688 20 (New-Font 10.5 $true) $C.Danger
-$card = New-Glass $w 'ExtrasCard' 40 356 720 68
-[void](Add-Badge $card 'badge2' '2' 16 14)
-[void](Add-Label $card 'cardTitle2' 'Extras (optional)' 56 16 200 26 (New-Font 13 $true) $C.Ink)
-$U.patchSummary = Add-Label $card 'PatchSummary' '' 260 12 240 44 (New-Font 9.5) $C.Muted 'MiddleLeft'
-$U.patchButton = Add-Button $card 'Patches' 'Choose extras...' 506 12 198 44 'secondary' 12
-$card = New-Glass $w 'TrophiesCard' 40 434 720 56
-[void](Add-Badge $card 'badge3' '3' 16 14)
-[void](Add-Label $card 'cardTitle3' 'Trophies (optional)' 56 16 200 26 (New-Font 13 $true) $C.Ink)
-$U.chooseTrophiesSummary = Add-Label $card 'ChooseTrophiesSummary' 'None selected.' 260 8 240 40 (New-Font 9.5) $C.Muted 'MiddleLeft'
-$U.chooseTrophiesButton = Add-Button $card 'ChooseTrophies' 'Choose trophies...' 506 8 198 40 'secondary' 11
-$U.buildNote = Add-Label $w 'buildNote' 'The first build takes 5 to 30 minutes.' 300 494 460 18 (New-Font 9.5) $C.Muted 'TopRight'
+$card = New-Glass $w 'ExtrasCard' 40 338 720 48
+[void](Add-Badge $card 'badge2' '2' 16 10)
+[void](Add-Label $card 'cardTitle2' 'Extras (optional)' 56 6 220 20 (New-Font 11 $true) $C.Ink)
+$U.patchSummary = Add-Label $card 'PatchSummary' '' 56 26 438 18 (New-Font 9) $C.Muted
+$U.patchSummary.AutoEllipsis = $true
+$U.patchButton = Add-Button $card 'Patches' 'Choose extras...' 506 6 198 36 'secondary' 11
+$card = New-Glass $w 'TexPackCard' 40 392 720 48
+[void](Add-Badge $card 'badge3' '3' 16 10)
+[void](Add-Label $card 'cardTitle3' 'HD texture pack (optional)' 56 6 260 20 (New-Font 11 $true) $C.Ink)
+$U.chooseTexSummary = Add-Label $card 'TexPackSummary' 'No pack chosen. You can also add or change one after building (no rebuild needed).' 56 26 438 18 (New-Font 9) $C.Muted
+$U.chooseTexSummary.AutoEllipsis = $true
+$U.chooseTexButton = Add-Button $card 'ChooseTexPack' 'Choose pack...' 506 6 198 36 'secondary' 11
+$U.chooseTexButton.Add_Click({ Open-TexPackScreen 'choose' ($U.name.Text.Trim()) })
+$card = New-Glass $w 'TrophiesCard' 40 446 720 48
+[void](Add-Badge $card 'badge4' '4' 16 10)
+[void](Add-Label $card 'cardTitle4' 'Trophies (optional)' 56 6 260 20 (New-Font 11 $true) $C.Ink)
+$U.chooseTrophiesSummary = Add-Label $card 'ChooseTrophiesSummary' 'None selected.' 56 26 438 18 (New-Font 9) $C.Muted
+$U.chooseTrophiesSummary.AutoEllipsis = $true
+$U.chooseTrophiesButton = Add-Button $card 'ChooseTrophies' 'Choose trophies...' 506 6 198 36 'secondary' 11
+$U.buildNote = Add-Label $w 'buildNote' 'The first build takes 5 to 30 minutes.' 300 496 460 16 (New-Font 9) $C.Muted 'TopRight'
 $U.chooseBack = Add-Button $w 'Back' 'Back' 40 516 150 48 'secondary' 13
 $U.build = Add-Button $w 'Build' 'Build' 440 512 320 56 'primary' 17
 
@@ -1362,6 +1864,159 @@ $U.raMatchText = Add-Label $U.raConfirmCard 'raMatchText' '' 18 40 684 42 (New-F
 $U.raConfirmBtn = Add-Button $U.raConfirmCard 'RaConfirmBtn' 'Confirm & Download' 18 88 250 42 'primary' 12
 $U.raBack = Add-Button $w 'RaBack' 'Back' 40 512 150 52 'secondary' 13
 $U.raClear = Add-Button $w 'RaClear' 'Clear' 204 512 150 52 'secondary' 12
+
+# --- customize: per-game Extras and Texture Replacements (no Achievements on this branch)
+$w = $P['customize']
+$U.custTitle = Add-Label $w 'custTitle' 'Customize' 38 16 720 54 (New-Font 28 $false $TitleFont) $C.Ink
+$U.custSub = Add-Label $w 'custSub' 'Change extras or texture replacements for this game.' 41 72 720 26 (New-Font 12) $C.Muted
+
+$card = New-Glass $w 'CustExtrasCard' 40 120 720 86
+[void](Add-Badge $card 'custBadge1' '1' 16 14)
+[void](Add-Label $card 'custTitle1' 'Extras (widescreen, 60 fps, patches)' 56 14 420 24 (New-Font 12.5 $true) $C.Ink)
+$U.custExtrasSummary = Add-Label $card 'CustExtrasSummary' 'Choose which patches are built into this game.' 56 42 420 28 (New-Font 10) $C.Muted
+$U.custExtrasBtn = Add-Button $card 'CustExtrasBtn' 'Choose extras...' 496 21 204 44 'secondary' 11.5
+$U.custExtrasBtn.Add_Click({ if ($State.CustomizeGame) { Open-ExtrasFor $State.CustomizeGame } })
+
+$card = New-Glass $w 'CustTexCard' 40 222 720 86
+[void](Add-Badge $card 'custBadge2' '2' 16 14)
+[void](Add-Label $card 'custTitle2' 'Texture Replacements' 56 14 420 24 (New-Font 12.5 $true) $C.Ink)
+$U.custTexSummary = Add-Label $card 'CustTexSummary' '' 56 42 420 28 (New-Font 10) $C.Muted
+$U.custTexSummary.AutoEllipsis = $true
+$U.custTexBtn = Add-Button $card 'CustTexBtn' 'Choose pack...' 496 21 204 44 'secondary' 11.5
+$U.custTexBtn.Add_Click({ if ($State.CustomizeGame) { Open-TexPackScreen 'customize' $State.CustomizeGame } })
+[void](Add-Label $w 'custNote' 'Texture replacements take effect immediately without rebuilding.' 42 326 700 22 (New-Font 10) $C.Muted)
+$U.custBack = Add-Button $w 'CustBack' 'Back' 40 512 150 52 'secondary' 13
+$U.custBack.Add_Click({ Update-Welcome; Show-Screen 'welcome' })
+$U.custRebuild = Add-Button $w 'CustRebuild' 'Rebuild' 440 508 320 60 'primary' 17
+$U.custRebuild.Add_Click({
+    $gn = $State.CustomizeGame
+    if (-not $gn) { return }
+    $g = Read-Game $gn
+    $img = if ($g -and $g.source) { [string]$g.source } else { '' }
+    if (-not $img -or -not (Test-Path -LiteralPath $img)) { Open-ExtrasFor $gn; return }
+    $State.TexPack = Get-GameTexturePack $gn
+    Start-Build $gn $img $false $null $null
+})
+
+# --- texpack (optional): choose a PCSX2 texture replacement pack folder (no rebuild required)
+$w = $P['texpack']
+[void](Add-Label $w 'texTitle' 'HD texture pack' 38 16 720 54 (New-Font 28 $false $TitleFont) $C.Ink)
+[void](Add-Label $w 'texSub' 'Use a PCSX2 HD texture replacement pack folder (DDS or PNG).' 41 72 720 26 (New-Font 12) $C.Muted)
+
+$card = New-Glass $w 'TexPackSelectCard' 40 112 720 156
+$U.texPathLabel = Add-Label $card 'TexPathLabel' 'No pack folder selected.' 18 16 684 42 (New-Font 10.5 $true) $C.Ink
+$U.texPathLabel.AutoEllipsis = $true
+$U.texStatusLabel = Add-Label $card 'TexStatusLabel' '' 18 62 684 26 (New-Font 10 $true) $C.Accent
+$U.texChooseBtn = Add-Button $card 'TexChooseFolder' 'Choose folder...' 18 98 184 42 'primary' 11
+$U.texClearBtn = Add-Button $card 'TexClearFolder' 'Clear' 214 98 110 42 'secondary' 11
+$U.texOpenBtn = Add-Button $card 'TexOpenFolder' 'Open folder' 336 98 140 42 'secondary' 11
+
+$infoCard = New-Glass $w 'TexPackInfoCard' 40 284 720 132
+[void](Add-Label $infoCard 'TexInfoTitle' 'Good to know' 18 14 400 24 (New-Font 12 $true) $C.Ink)
+[void](Add-Label $infoCard 'TexInfoBody' "Texture packs take effect immediately without rebuilding the game.`nPick the folder containing the .dds or .png replacement files (or a 'replacements' subfolder).`nThe path is saved into app.json and switches.txt (PS2_TEX_PACK). Toggle live in-game with F1." 18 44 684 76 (New-Font 10) $C.Muted)
+
+$U.texDone = Add-Button $w 'TexDone' 'Done' 560 508 200 56 'primary' 15
+
+function Update-TexPackScreen {
+    $pack = $State.TexPack
+    if (-not $pack) {
+        $U.texPathLabel.Text = 'No pack folder selected.'
+        $U.texPathLabel.ForeColor = $C.Muted
+        $U.texStatusLabel.Text = ''
+        $U.texClearBtn.Enabled = $false
+        $U.texOpenBtn.Enabled = $false
+        return
+    }
+    $U.texPathLabel.Text = $pack
+    $U.texPathLabel.ForeColor = $C.Ink
+    $U.texClearBtn.Enabled = $true
+    $U.texOpenBtn.Enabled = (Test-Path -LiteralPath $pack -PathType Container)
+    $scan = $State.TexPackScan
+    if (-not $scan -or $scan.Path -ne $pack) {
+        $scan = Scan-TexturePack $pack
+        $State.TexPackScan = $scan
+    }
+    if ($scan.Ok) {
+        $U.texStatusLabel.Text = "$($scan.Count) replacement texture(s) ready."
+        $U.texStatusLabel.ForeColor = $C.Good
+    } else {
+        $U.texStatusLabel.Text = "Not usable: $($scan.Error)"
+        $U.texStatusLabel.ForeColor = $C.Danger
+    }
+}
+
+function Open-TexPackScreen([string]$from, [string]$gameName) {
+    $State.TexPackFrom = $from
+    $State.TexPackGame = $gameName
+    if ($from -eq 'customize' -and $gameName) {
+        $State.TexPack = Get-GameTexturePack $gameName
+        $State.TexPackScan = $null
+    }
+    Update-TexPackScreen
+    Show-Screen 'texpack'
+}
+
+$U.texChooseBtn.Add_Click({
+    $dlg = New-Object Windows.Forms.FolderBrowserDialog
+    $dlg.Description = 'Choose a PCSX2 HD texture replacement pack folder'
+    $dlg.ShowNewFolderButton = $false
+    if ($State.TexPack -and (Test-Path -LiteralPath $State.TexPack)) { $dlg.SelectedPath = $State.TexPack }
+    if ($dlg.ShowDialog($form) -eq 'OK') {
+        $scan = Scan-TexturePack $dlg.SelectedPath
+        $State.TexPackScan = $scan
+        if ($scan.Ok) {
+            $State.TexPack = $scan.Path
+            $State.TexPackTouched = $true
+            Update-TexPackScreen
+        } else {
+            [void][Windows.Forms.MessageBox]::Show("Could not use that folder as a PCSX2 texture pack:`n`n$($scan.Error)", $AppTitle, 'OK', 'Warning')
+        }
+    }
+    $dlg.Dispose()
+})
+
+$U.texClearBtn.Add_Click({
+    $State.TexPack = ''
+    $State.TexPackScan = $null
+    $State.TexPackTouched = $true
+    Update-TexPackScreen
+})
+
+$U.texOpenBtn.Add_Click({
+    if ($State.TexPack -and (Test-Path -LiteralPath $State.TexPack -PathType Container)) {
+        Start-Process explorer.exe -ArgumentList ('"' + $State.TexPack + '"')
+    }
+})
+
+$U.texDone.Add_Click({
+    $gn = $State.TexPackGame
+    if ($gn -and (Test-GameName $gn) -and (Read-Game $gn)) {
+        [void](Set-GameTexturePack $gn $State.TexPack)
+        [void](Sync-TexturePackSwitch $gn $State.TexPack)
+    }
+    $U.chooseTexSummary.Text = Get-TexPackSummary $State.TexPack
+    $U.chooseTexSummary.ForeColor = if ($State.TexPack) { $C.Ink } else { $C.Muted }
+    if ($State.TexPackFrom -eq 'customize' -and $gn) {
+        $U.custTexSummary.Text = Get-TexPackSummary $State.TexPack
+        $U.custTexSummary.ForeColor = if ($State.TexPack) { $C.Ink } else { $C.Muted }
+        Update-Welcome
+        Show-Screen 'customize'
+    } else {
+        Show-Screen 'choose'
+    }
+})
+
+function Open-CustomizeFor([string]$gameName) {
+    $State.CustomizeGame = $gameName
+    $U.custTitle.Text = "Customize: $gameName"
+    $pack = Get-GameTexturePack $gameName
+    $U.custTexSummary.Text = Get-TexPackSummary $pack
+    $U.custTexSummary.ForeColor = if ($pack) { $C.Ink } else { $C.Muted }
+    $game = Read-Game $gameName
+    $extras = if ($game) { @(@(Get-ExtraLabels $game) | Where-Object { $_ -ne 'HD textures' }) } else { @() }
+    $U.custExtrasSummary.Text = if (@($extras).Count -gt 0) { 'Current: ' + ($extras -join ', ') } else { 'No extras enabled yet.' }
+    Show-Screen 'customize'
+}
 
 # --- extras (the patches): what they are, what was found for this game, what is switched on
 $w = $P['patches']
@@ -1619,6 +2274,8 @@ function Get-ExtraLabels($game) {
         foreach ($section in @($game.sections)) { $labels += (Get-ExtraKind $section '' $false).Short }
         if ($game.widescreen -and ($labels -notcontains 'Widescreen')) { $labels = @('Widescreen') + $labels }
         if ($game.trophy_lua -or $game.trophy_ra) { $labels += 'Trophies' }
+        $hasPack = if ($game.tex_pack) { $true } elseif ($game.name) { [bool](Get-GameTexturePack $game.name) } else { $false }
+        if ($hasPack) { $labels += 'HD textures' }
     }
     @($labels | Select-Object -Unique)
 }
@@ -1677,6 +2334,11 @@ function Start-Game([string]$name) {
     $psi.WorkingDirectory = $play.Dir
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
+    $packPath = Get-GameTexturePack $name
+    if ($packPath -and (Test-Path -LiteralPath $packPath -PathType Container)) {
+        [void](Sync-TexturePackSwitch $name $packPath)
+        $psi.EnvironmentVariables['PS2_TEX_PACK'] = $packPath
+    }
     $State.PlayStarted = Get-Date
     $State.Playing = [Diagnostics.Process]::Start($psi)
     $State.PlayingName = $name
@@ -1794,7 +2456,7 @@ function Update-Welcome {
         $line = Add-Label $row "GameBuilt-$gameName" $caption 64 33 120 20 (New-Font 9.5) $C.Muted
         if ($built) { $Tip.SetToolTip($line, "Built $built") }
         $labels = @(Get-ExtraLabels $g)
-        if ($labels.Count -gt 0) { Add-ExtraChips $row $labels (S 184) 31 326 "GameExtra-$gameName" }
+        if ($labels.Count -gt 0) { Add-ExtraChips $row $labels (S 184) 31 298 "GameExtra-$gameName" }
         else { [void](Add-Label $row "GameNoExtras-$gameName" 'no extras' 186 33 100 20 (New-Font 9.5) $C.Muted) }
         # In the order Tab goes: the switch, Make one file, Extras, Play.
         $focusables = @()
@@ -1805,8 +2467,8 @@ function Update-Welcome {
             $n.AccessibleName = "New renderer for $gameName"
             $n.Stacked = $true
             $n.Font = New-Font 9.5
-            $n.Location = New-Point 328 4
-            $n.Size = New-Size 94 52
+            $n.Location = New-Point 302 4
+            $n.Size = New-Size 90 52
             $n.Cursor = [Windows.Forms.Cursors]::Hand
             $n.Checked = Get-NewGraphics $gameName
             $Tip.SetToolTip($n, $RendererHint)
@@ -1815,16 +2477,16 @@ function Update-Welcome {
             $U.graphicsToggles[$gameName] = $n
             $focusables += $n
         } else {
-            $only = Add-Label $row "ClassicOnly-$gameName" "Classic`nrenderer" 328 4 94 52 (New-Font 9.5) $C.Muted 'MiddleCenter'
-            $Tip.SetToolTip($only, 'This game was built without the new renderer. Build it again (Extras...) to get it.')
+            $only = Add-Label $row "ClassicOnly-$gameName" "Classic`nrenderer" 302 4 90 52 (New-Font 9.5) $C.Muted 'MiddleCenter'
+            $Tip.SetToolTip($only, 'This game was built without the new renderer. Build it again (Customize...) to get it.')
         }
         $o = Add-Button $row "OneFile-$gameName" 'Make one file' 408 8 112 44 'secondary' 9.5
         $o.AccessibleName = "Make one file of $gameName"
         $Tip.SetToolTip($o, $PackHint)
         $o.Add_Click({ Start-PackAsk $gameName }.GetNewClosure())
-        $e = Add-Button $row "Extras-$gameName" 'Customize...' 524 8 96 44 'secondary' 9.5
+        $e = Add-Button $row "Customize-$gameName" 'Customize...' 524 8 96 44 'secondary' 9.5
         $e.AccessibleName = "Customize $gameName"
-        $Tip.SetToolTip($e, 'Change extras (widescreen, 60 fps ...) or achievements for this game.')
+        $Tip.SetToolTip($e, 'Change extras, HD texture replacements or achievements for this game.')
         $e.Add_Click({ Open-CustomizeFor $gameName }.GetNewClosure())
         $b = Add-Button $row "Play-$gameName" 'Play' 624 6 88 48 'primary' 13
         $b.AccessibleName = "Play $gameName"
@@ -3195,9 +3857,12 @@ function Complete-Build($b) {
     $source = $b.Image
     $took = [string][int]$b.Clock.Elapsed.TotalSeconds
     if ($b.Faster) { $old = Read-Game $name; if ($old -and $old.source) { $source = $old.source }; if ($old) { $took = $old.took } }
+    $oldGame = Read-Game $name
+    $texPack = if ($State.TexPackTouched) { [string]$State.TexPack } elseif ($State.TexPack) { [string]$State.TexPack } elseif ($oldGame -and $oldGame.tex_pack) { [string]$oldGame.tex_pack } else { '' }
     Write-Game @{ name = $name; source = $source; built = (Get-Date).ToString('s'); took = $took; elf = (Get-RootRelative $elf); iso = (Get-RootRelative $iso)
                   pnach = (Get-RootRelative $b.Patch.File); sections = @($b.Patch.Chosen); patches = (Get-RootRelative $patchList); widescreen = $(if ($b.Wide) { '1' } else { '' })
-                  trophy_lua = $State.TrophyLua; trophy_trp = $State.TrophyTrp; trophy_ra = $State.TrophyRa }
+                  trophy_lua = $State.TrophyLua; trophy_trp = $State.TrophyTrp; trophy_ra = $State.TrophyRa; tex_pack = $texPack }
+    if ($texPack) { [void](Sync-TexturePackSwitch $name $texPack) }
     try { Use-RendererChoice $name } catch { Write-AppLog $_.Exception.ToString() }
     if ($b.Batch) { Complete-Rebuild $b 'done' ''; return }
     $State.Game = $name

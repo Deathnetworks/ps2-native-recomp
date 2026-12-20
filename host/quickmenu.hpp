@@ -13,7 +13,7 @@
 namespace quickmenu {
 
 enum class Command {
-    none, resume, save, load, look, renderer, scale, sharp_2d, deinterlace, bilinear, overscan, widescreen, fullscreen, theme, keys, quit,
+    none, resume, save, load, look, renderer, scale, tex_pack, sharp_2d, deinterlace, bilinear, overscan, widescreen, fullscreen, theme, keys, quit,
     change_keys,        // the main menu's entry that opens the controls/keys page
     input_mode,         // controls page: cycle InputMode (Keyboard + Mouse | Controller | K+M Passthrough)
     controller_device,  // controls page: cycle active Port 1 controller
@@ -40,6 +40,8 @@ struct Values {
     bool scale_locked = false;  // PS2_SCALE is set: keys.ini does not count
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
+    bool tex_pack_loaded = false;  // a PCSX2 texture pack was loaded when the game started (else the row says so and cannot switch)
+    bool tex_pack_on = true;       // its replacements are drawn
     int overscan = 0;           // overscan crop preset (0 off, 1 3%, 2 5%, 3 7%, 4 10%)
     int deinterlace = 0;        // 0 auto (weave), 1 off, 2 blend (Classic renderer only; hidden with PCSX2 renderer)
     int bilinear = 1;           // 0 off (nearest), 1 smooth (bilinear), 2 sharp (sharp bilinear) (Classic renderer only; hidden with PCSX2 renderer)
@@ -150,6 +152,7 @@ public:
     // Deinterlace and Bilinear are Classic-renderer-only and are hidden completely when PCSX2's renderer is active.
     void set_picture_entries(bool usable);
     void set_renderer_entry(bool usable) { renderer_entry_ = usable; }  // the program has two renderers; else the entry is dim
+    void set_tex_pack_usable(bool usable) { tex_pack_usable_ = usable; }  // left/right on the texture pack row switch it only when a pack is in use
     void set_key_rows(int count) { key_rows_ = count; }
     void set_input_mode(int mode);             // 0 KeyboardMouse, 1 Controller, 2 KmPassthrough
     bool capturing() const { return capture_.column != CaptureColumn::None; }
@@ -179,6 +182,7 @@ private:
     bool open_ = false;
     int selected_ = 0;
     bool picture_entries_ = true, renderer_entry_ = false;
+    bool tex_pack_usable_ = false;
     bool usable(int entry) const;
     bool visible(int entry) const;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
