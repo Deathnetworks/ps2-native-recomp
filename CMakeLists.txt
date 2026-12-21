@@ -158,7 +158,8 @@ else()
         runtime/src/iop/sif.cpp
         runtime/src/iop/romdir.cpp
         runtime/src/iop/mcfs.cpp
-        runtime/src/iop/cdvdfsv.cpp)
+        runtime/src/iop/cdvdfsv.cpp
+        runtime/src/iop/usbd.cpp)
     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
     # the interpreter (runtime/src/interp.cpp) decodes with the recompiler's tables
     target_include_directories(ps2runtime PRIVATE recomp)
@@ -348,6 +349,10 @@ if(NOT EMSCRIPTEN)
     if(WIN32)
         target_link_libraries(ps2displaylinestest PRIVATE synchronization)
     endif()
+    # USB HID K+M passthrough state, descriptors, scancode mapping and boot-protocol reports (no game needed): ninja ps2usbhidtest
+    add_executable(ps2usbhidtest EXCLUDE_FROM_ALL tests/usb_hid_test.cpp runtime/src/iop/usbd.cpp)
+    target_include_directories(ps2usbhidtest PRIVATE runtime/include)
+    target_compile_options(ps2usbhidtest PRIVATE -Wall -Wextra)
 endif()
 
 set(PS2_WGPU_DIR "${CMAKE_SOURCE_DIR}/third_party/wgpu-native" CACHE PATH "wgpu-native release folder")

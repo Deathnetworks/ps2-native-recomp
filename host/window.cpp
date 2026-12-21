@@ -50,6 +50,7 @@
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
+#include "ps2/usb_hid.hpp"
 #include "ps2/video.hpp"
 #include "stretch.hpp"
 #include "../runtime/src/gs/backend.hpp"
@@ -632,8 +633,8 @@ void play_pad_script() {
 
 void apply_mouse_mode() {
     // a mouse that pushes a stick, or K+M passthrough mode, needs the pointer locked in the window
-    const bool passthrough = false;
-    (void)passthrough;
+    const bool passthrough = g_keys.input_mode == keymap::InputMode::KmPassthrough && !g_menu.is_open();
+    ps2::usb_hid::set_passthrough(passthrough);
     const bool want = g_window && (g_keys.mouse_stick != 0 || passthrough) && !g_menu.is_open() && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
     if ((SDL_GetRelativeMouseMode() == SDL_TRUE) != want) SDL_SetRelativeMouseMode(want ? SDL_TRUE : SDL_FALSE);
     g_mouse_sum_x = g_mouse_sum_y = 0;
@@ -1213,6 +1214,7 @@ void open_menu(const char *why) {
     refresh_controllers();
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
+    ps2::usb_hid::set_passthrough(false);
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
     SDL_ShowCursor(SDL_ENABLE);
     if (g_notice_text == kStartNotice) {
@@ -1718,6 +1720,18 @@ void poll() {
         if (e.type == SDL_MOUSEWHEEL && g_keys.input_mode == keymap::InputMode::KeyboardMouse) {
             // a turn of the wheel is a press of about a tenth of a second, which the game sees for a few frames
             (e.wheel.y > 0 ? g_wheel_up_until : g_wheel_down_until) = SDL_GetTicks() + 100;
+        }
+        if (g_keys.input_mode == keymap::InputMode::KmPassthrough && !g_menu.is_open()) {
+            if ((e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) && !e.key.repeat &&
+                !keymap::is_reserved(static_cast<int>(e.key.keysym.scancode))) {
+                ps2::usb_hid::push_key(static_cast<int>(e.key.keysym.scancode), e.type == SDL_KEYDOWN);
+            } else if (e.type == SDL_MOUSEMOTION) {
+                ps2::usb_hid::push_mouse_motion(e.motion.xrel, e.motion.yrel);
+            } else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) {
+                ps2::usb_hid::push_mouse_button(static_cast<int>(e.button.button), e.type == SDL_MOUSEBUTTONDOWN);
+            } else if (e.type == SDL_MOUSEWHEEL) {
+                ps2::usb_hid::push_mouse_wheel(e.wheel.y);
+            }
         }
         if (e.type == SDL_CONTROLLERDEVICEADDED) {
             open_pad(e.cdevice.which);
