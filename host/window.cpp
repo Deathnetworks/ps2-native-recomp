@@ -260,11 +260,11 @@ void stick(SDL_GameController *pad, SDL_GameControllerAxis ax, SDL_GameControlle
     if (y == 0x80) y = py;
 }
 
-void rumble(int port) {
+void rumble(int port, int src) {
     static double last_strong[4] = {};
     static bool last_weak[4] = {};
     static Uint32 sent[4] = {};
-    SDL_GameController *pad = g_pads[port];
+    SDL_GameController *pad = g_pads[src];
     if (!pad) return;
     const std::uint16_t motors = ps2::pad_rumble(port);
     const double strong = (motors >> 8) < 16 ? 0.0 : std::sqrt((motors >> 8) / 255.0);
@@ -946,17 +946,20 @@ bool pad_bind_pressed(SDL_GameController *pad, const keymap::PadBind &bind, std:
 }
 
 void poll_port(int port) {
-    static bool plugged[4] = {};
-    SDL_GameController *pad = g_pads[port];
-    if (port > 0 && plugged[port] != (pad != nullptr)) {
-        plugged[port] = pad != nullptr;
-        ps2::set_pad_connected(port, plugged[port]);
+    static bool plugged[4] = {true, false, false, false};
+    const bool swap_p1_p2 = (g_keys.controller_port == 1 && port < 2 && ps2::pad_count() >= 2);
+    const int src = swap_p1_p2 ? (1 - port) : port;
+    SDL_GameController *pad = g_pads[src];
+    const bool want_connected = (src == 0) || (pad != nullptr);
+    if (plugged[port] != want_connected) {
+        plugged[port] = want_connected;
+        ps2::set_pad_connected(port, want_connected);
     }
     std::uint16_t pressed = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
-    const bool use_kb = (port == 0 && g_keys.input_mode == keymap::InputMode::KeyboardMouse);
-    const bool use_pad = pad != nullptr && (port > 0 || g_keys.input_mode != keymap::InputMode::KmPassthrough);
+    const bool use_kb = (src == 0 && g_keys.input_mode == keymap::InputMode::KeyboardMouse);
+    const bool use_pad = pad != nullptr && (src > 0 || g_keys.input_mode != keymap::InputMode::KmPassthrough);
     if (use_kb) read_keyboard(pressed, lx, ly, rx, ry);
     if (use_pad) {
         static const struct {
@@ -1011,7 +1014,7 @@ void poll_port(int port) {
         lx = ly = rx = ry = 0x80;
         l2 = r2 = 0xFF;
     } else {
-        rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
+        rumble(port, src);  // while the game waits its rumble is not sent again, so it stops after 200 ms
     }
     static std::uint64_t last[4] = {~0ull, ~0ull, ~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
@@ -1143,6 +1146,7 @@ void menu_paint(bool show_again = true) {
         v.widescreen = ps2::widescreen_wanted();
         v.widescreen_built = ps2::g_options.widescreen_built;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
+        v.controller_port = g_keys.controller_port;
         if (g_menu.on_keys_page()) {
             v.input_mode = static_cast<int>(g_keys.input_mode);
             v.input_mode_name = keymap::input_mode_name(g_keys.input_mode);
@@ -1437,6 +1441,14 @@ void menu_command(quickmenu::Command c, int step) {
         refresh_controllers();
         g_key_note.clear();
         break;
+    case Command::controller_port: {
+        g_keys.controller_port = g_keys.controller_port == 1 ? 0 : 1;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_controller_port(t, g_keys.controller_port); }, "controller port");
+        const char *label = g_keys.controller_port == 1 ? "Port 2" : "Port 1";
+        set_notice(std::string("Controller port: ") + label);
+        std::fprintf(stderr, "[pad] controller port switched to %s\n", label);
+        break;
+    }
     case Command::input_mode: {
         const int next = (static_cast<int>(g_keys.input_mode) + step + 3) % 3;
         g_keys.input_mode = static_cast<keymap::InputMode>(next);

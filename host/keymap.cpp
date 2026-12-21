@@ -219,6 +219,10 @@ std::string with_controller_port1(const std::string &file_text, const std::strin
     return out;
 }
 
+std::string with_controller_port(const std::string &file_text, int port) {
+    return with_line(file_text, "controllerport", std::string("controller_port = ") + (port == 1 ? "2" : "1"));
+}
+
 std::string pad_bind_word(PadBind bind) {
     if (bind.kind == PadBindKind::Button) {
         const char *s = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(bind.code));
@@ -509,6 +513,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             config.controller_port1_name = value;
             continue;
         }
+        if (name == "controllerport") {
+            const std::string v = squash(value);
+            if (v == "1" || v == "port1" || v == "p1") config.controller_port = 0;
+            else if (v == "2" || v == "port2" || v == "p2") config.controller_port = 1;
+            else bad("controller_port is 1 or 2, ignored");
+            continue;
+        }
         if (name.size() > 3 && name.compare(0, 3, "pad") == 0) {
             std::string sub_under = name_with_underscore.compare(0, 4, "pad_") == 0 ? name_with_underscore.substr(4) : name.substr(3);
             std::string sub_squash = name.substr(3);
@@ -633,7 +644,10 @@ std::string default_file_text() {
         "# pace = 30\n"
         "\n# Widescreen: on shows a 16:9 picture (with the game's widescreen patch, when it has one), off the console's 4:3. The quick\n"
         "# menu (F1) switches it while the game runs and writes it here. Without this line the game's own setting is used.\n"
-        "# widescreen = on\n";
+        "# widescreen = on\n"
+        "\n# Controller port: 1 (default) feeds your controller and keyboard to PS2 Port 1; 2 routes them to PS2 Port 2 and leaves\n"
+        "# Port 1 disconnected (e.g. for Metal Gear Solid's Psycho Mantis fight). The quick menu (F1) switches it live.\n"
+        "# controller_port = 1\n";
     return t;
 }
 

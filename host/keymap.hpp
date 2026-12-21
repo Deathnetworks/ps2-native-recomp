@@ -52,6 +52,7 @@ struct Config {
     InputMode input_mode = InputMode::KeyboardMouse;
     std::string controller_port1_guid;
     std::string controller_port1_name;
+    int controller_port = 0;   // 0 = PS2 Port 1, 1 = PS2 Port 2 (swap for games like Metal Gear Solid's Psycho Mantis)
     PadBind pad_inputs[ActionCount];
     int mouse_stick = 0;       // 0 the mouse moves no stick, 1 it pushes the left stick, 2 the right stick
     double mouse_speed = 1.0;  // 0.1 to 10
@@ -90,6 +91,7 @@ const char *input_mode_name(InputMode mode);  // "Keyboard + Mouse", "Controller
 bool parse_input_mode(const std::string &text, InputMode &out);
 std::string with_input_mode(const std::string &file_text, InputMode mode);
 std::string with_controller_port1(const std::string &file_text, const std::string &guid, const std::string &name);
+std::string with_controller_port(const std::string &file_text, int port);  // 0 = Port 1, 1 = Port 2
 
 std::string pad_bind_word(PadBind bind);      // "a", "axis:lefttrigger+", "none" (for keys.ini)
 std::string pad_bind_name(PadBind bind);      // "A", "LT", "None" (for UI)

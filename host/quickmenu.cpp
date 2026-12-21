@@ -107,12 +107,12 @@ constexpr const char *kFont[95] = {
     "..... ..... .#... #.#.# ...#. ..... ..... .....",  // ~
 };
 
-constexpr int kEntries = 13;
+constexpr int kEntries = 14;
 constexpr Command kCommands[kEntries] = {Command::resume,   Command::save,     Command::load,       Command::look,       Command::renderer, Command::scale,
                                          Command::sharp_2d, Command::overscan, Command::widescreen, Command::fullscreen, Command::keys,
-                                         Command::change_keys, Command::quit};
+                                         Command::change_keys, Command::controller_port, Command::quit};
 // the program's key for the same thing, shown dim at the right end of the entry
-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "F11", "", "", ""};
+constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "F11", "", "", "", ""};
 constexpr int kVisibleRows = 10;  // lines of the binding table shown at once; the table scrolls
 constexpr int kKeysPageChars = 64;
 
@@ -177,6 +177,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed, bool usable) {
     case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
     case Command::keys: return "Show keys";
     case Command::change_keys: return "Change keys";
+    case Command::controller_port: return std::string("Controller port:  < ") + (v.controller_port == 1 ? "Port 2" : "Port 1") + " >";
     case Command::quit: return quit_armed ? "Really quit?  Enter / Cross again" : "Quit the game";
     default: return "";
     }
@@ -352,7 +353,7 @@ Command Menu::side(int delta) {
     }
     const Command c = kCommands[selected_];
     return c == Command::look || c == Command::renderer || c == Command::scale || c == Command::sharp_2d || c == Command::overscan ||
-                   c == Command::widescreen || c == Command::fullscreen
+                   c == Command::widescreen || c == Command::fullscreen || c == Command::controller_port
                ? c
                : Command::none;
 }

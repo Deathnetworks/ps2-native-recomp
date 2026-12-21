@@ -15,6 +15,7 @@ namespace quickmenu {
 enum class Command {
     none, resume, save, load, look, renderer, scale, sharp_2d, overscan, widescreen, fullscreen, keys, quit,
     change_keys,        // the main menu's entry that opens the controls/keys page
+    controller_port,    // main menu: toggle physical controller target between PS2 Port 1 and Port 2
     input_mode,         // controls page: cycle InputMode (Keyboard + Mouse | Controller | K+M Passthrough)
     controller_device,  // controls page: cycle active Port 1 controller
     key_edit,           // controls page: the highlighted cell waits for input (capturing() is true)
@@ -43,6 +44,7 @@ struct Values {
     bool widescreen = false;    // 16:9 picture (and the game's widescreen patch words, when the run has them)
     bool widescreen_built = false;  // the 16:9 picture is built into the game (its patch): the row cannot switch it
     bool fullscreen = false;
+    int controller_port = 0;       // 0 = PS2 Port 1, 1 = PS2 Port 2
     // the controls/keys page: input mode, controller selector, 2-column binding rows, and status note
     int input_mode = 0;            // 0 KeyboardMouse, 1 Controller, 2 KmPassthrough
     std::string input_mode_name;   // "Keyboard + Mouse", "Controller", "K+M Passthrough"
